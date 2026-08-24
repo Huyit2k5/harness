@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "guard_dangerous_bash": false,
+    "protect_sensitive_files": true,
+    "log_tool_use": true
+  },
+  "agents": {
+    "explorer": true,
+    "coder": true,
+    "reviewer": true
+  },
+  "mcp": {
+    "filesystem": true
+  }
+}
