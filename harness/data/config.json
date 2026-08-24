@@ -1,6 +1,6 @@
 {
   "hooks": {
-    "guard_dangerous_bash": false,
+    "guard_dangerous_bash": true,
     "protect_sensitive_files": true,
     "log_tool_use": true
   },

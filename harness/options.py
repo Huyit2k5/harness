@@ -62,6 +62,19 @@ def build_options(
         hooks_dict.setdefault("PostToolUse", []).append(
             HookMatcher(hooks=[hooks_module.log_tool_use])
         )
+    if config["hooks"].get("guard_prompt_injection", True):
+        hooks_dict.setdefault("UserPromptSubmit", []).append(
+            HookMatcher(hooks=[hooks_module.guard_prompt_injection])
+        )
+    if config["hooks"].get("log_tool_failure", True):
+        hooks_dict.setdefault("PostToolUseFailure", []).append(
+            HookMatcher(hooks=[hooks_module.log_tool_failure])
+        )
+    if config["hooks"].get("log_lifecycle_events", True):
+        for event_name in ("Stop", "SubagentStart", "SubagentStop", "PreCompact", "Notification"):
+            hooks_dict.setdefault(event_name, []).append(
+                HookMatcher(hooks=[hooks_module.log_lifecycle_events])
+            )
 
     # Filter agents based on config
     filtered_agents = {

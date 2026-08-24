@@ -99,17 +99,15 @@ async def close_session(session_id: str) -> None:
         db.mark_session_closed(session_id, time.time())
 
 
-def reset_session(session_id: str) -> Session | None:
-    """Reset a session: disconnect old client, create new one, clear history."""
-    session = SESSIONS.get(session_id)
-    if session is None:
-        return None
-
-    # Disconnect old client synchronously (can't use await here)
-    # Note: This is a limitation - ideally we'd use async/await
-    # For now we'll handle this in main.py with an async wrapper
-
-    # Clear events from database
-    db.clear_session_events(session_id)
-
-    return session
+async def reconnect_client(session: Session) -> None:
+    """Disconnect the session's current client and connect a fresh one with the
+    same cwd/model/permission_mode/max_budget_usd. Used by both /reset and /compact."""
+    await session.client.disconnect()
+    options = build_options(
+        cwd=session.cwd,
+        permission_mode=session.permission_mode,
+        model=session.model,
+        max_budget_usd=session.max_budget_usd,
+    )
+    session.client = ClaudeSDKClient(options=options)
+    await session.client.connect()

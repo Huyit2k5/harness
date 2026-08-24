@@ -13,7 +13,7 @@ from harness.config_store import load_config, set_enabled
 from harness.registry import AGENT_DEFS, HOOK_DEFS, MCP_DEFS
 from harness import db
 from .events import message_to_events
-from .session_manager import close_session, create_session, get_session, list_sessions, reset_session
+from .session_manager import close_session, create_session, get_session, list_sessions, reconnect_client
 
 load_dotenv()
 
@@ -29,6 +29,24 @@ app.add_middleware(
 
 # Initialize database on startup
 db.init_db()
+
+
+def _accumulate_result(session, event: dict) -> None:
+    """Accumulate token/cost totals from a `result` event into session state,
+    and annotate the event with running totals. Shared by chat streaming and /compact."""
+    tokens = event.get("tokens", {})
+    session.token_totals["input"] += tokens.get("input", 0)
+    session.token_totals["output"] += tokens.get("output", 0)
+    session.token_totals["cache_read"] += tokens.get("cache_read", 0)
+    session.token_totals["cache_creation"] += tokens.get("cache_creation", 0)
+    event["total_tokens"] = dict(session.token_totals)
+
+    cost = event.get("cost_usd", 0)
+    session.total_cost_usd += cost
+    event["session_total_cost_usd"] = session.total_cost_usd
+
+    if session.total_cost_usd > session.max_budget_usd:
+        event["subtype"] = "error_max_budget_usd"
 
 
 # REST Models
@@ -80,23 +98,9 @@ async def reset_session_endpoint(session_id: str):
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    # Disconnect old client
-    await session.client.disconnect()
-
-    # Build new options and client with same parameters
-    from harness.options import build_options
-    options = build_options(
-        cwd=session.cwd,
-        permission_mode=session.permission_mode,
-        model=session.model,
-        max_budget_usd=session.max_budget_usd,
-    )
-    from claude_agent_sdk import ClaudeSDKClient
-    new_client = ClaudeSDKClient(options=options)
-    await new_client.connect()
+    await reconnect_client(session)
 
     # Reset session in memory
-    session.client = new_client
     session.history = []
     session.token_totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
     session.total_cost_usd = 0.0
@@ -111,6 +115,50 @@ async def reset_session_endpoint(session_id: str):
         "model": session.model,
         "created_at": session.created_at,
     }
+
+
+@app.post("/sessions/{session_id}/compact")
+async def compact_session_endpoint(session_id: str):
+    session = get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    # 1. Ask the current (still full-context) client to summarize the conversation
+    summary_prompt = (
+        "Tóm tắt ngắn gọn (bullet points) những gì đã làm, quyết định quan trọng, "
+        "và trạng thái hiện tại của công việc trong hội thoại này, để tiếp tục làm "
+        "việc mà không cần đọc lại toàn bộ lịch sử. Không dùng tool, chỉ trả lời bằng text."
+    )
+    await session.client.query(summary_prompt)
+    summary_parts: list[str] = []
+    async for message in session.client.receive_response():
+        for event in message_to_events(message):
+            if event.get("type") == "text":
+                summary_parts.append(event["text"])
+            elif event.get("type") == "result":
+                _accumulate_result(session, event)
+    summary = "\n".join(summary_parts).strip() or "(không có nội dung tóm tắt)"
+
+    # 2. Reconnect with a clean client (drops the old, now-summarized history)
+    await reconnect_client(session)
+
+    # 3. Seed the new client with the summary so Claude keeps continuity
+    await session.client.query(
+        f"[Tóm tắt ngữ cảnh trước đó]\n{summary}\n\nHãy tiếp tục hỗ trợ dựa trên bối cảnh trên."
+    )
+    async for message in session.client.receive_response():
+        for event in message_to_events(message):
+            if event.get("type") == "result":
+                _accumulate_result(session, event)
+
+    # 4. Replace history (RAM + DB) with a single compact marker event
+    compact_event = {"type": "compact", "summary": summary}
+    session.history = [compact_event]
+    session.token_totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
+    db.clear_session_events(session_id)
+    db.append_event(session_id, compact_event, time.time())
+
+    return {"id": session.id, "summary": summary}
 
 
 class UpdateSessionRequest(BaseModel):
@@ -195,23 +243,8 @@ async def ws_endpoint(websocket: WebSocket, session_id: str) -> None:
             await session.client.query(text)
             async for message in session.client.receive_response():
                 for event in message_to_events(message):
-                    # Accumulate token counts and cost for result events
                     if event.get("type") == "result":
-                        tokens = event.get("tokens", {})
-                        session.token_totals["input"] += tokens.get("input", 0)
-                        session.token_totals["output"] += tokens.get("output", 0)
-                        session.token_totals["cache_read"] += tokens.get("cache_read", 0)
-                        session.token_totals["cache_creation"] += tokens.get("cache_creation", 0)
-                        event["total_tokens"] = dict(session.token_totals)
-
-                        # Track cost and check budget
-                        cost = event.get("cost_usd", 0)
-                        session.total_cost_usd += cost
-                        event["session_total_cost_usd"] = session.total_cost_usd
-
-                        # Check if budget exceeded
-                        if session.total_cost_usd > session.max_budget_usd:
-                            event["subtype"] = "error_max_budget_usd"
+                        _accumulate_result(session, event)
 
                     session.history.append(event)
                     # Persist to database

@@ -72,6 +72,7 @@ def message_to_events(message) -> list[dict]:
                     "cache_read": total_cache_read,
                     "cache_creation": total_cache_creation,
                     "context_window": context_window,
+                    "context_used": total_input + total_cache_read + total_cache_creation + total_output,
                 },
             }
         )

@@ -18,6 +18,21 @@ HOOK_DEFS = {
         "matcher": None,
         "description": "Ghi log mọi lần gọi tool",
     },
+    "guard_prompt_injection": {
+        "event": "UserPromptSubmit",
+        "matcher": None,
+        "description": "Chặn prompt có dấu hiệu prompt injection/jailbreak",
+    },
+    "log_tool_failure": {
+        "event": "PostToolUseFailure",
+        "matcher": None,
+        "description": "Ghi log khi một tool call thất bại",
+    },
+    "log_lifecycle_events": {
+        "event": "Stop, SubagentStart, SubagentStop, PreCompact, Notification",
+        "matcher": None,
+        "description": "Ghi log vòng đời: dừng trả lời, subagent bắt đầu/kết thúc, compact, notification",
+    },
 }
 
 AGENT_DEFS = {
